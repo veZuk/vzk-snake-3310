@@ -22,9 +22,24 @@ export const LEVEL_STEP_MS = [420, 330, 255, 200, 160, 130, 105, 86, 70];
 export const BONUS_TYPES = ['mouse', 'spider', 'bug', 'fish', 'frog'];
 export const BONUS_INTERVAL = 5;
 export const BONUS_DURATION_TICKS = 20;
+export const MAX_SCORE = 9999;
 
 const DYING_DURATION_MS = 960;
 const SPLASH_DURATION_MS = 1800;
+
+function clampScore(value) {
+  return Number.isFinite(value) ? Math.min(MAX_SCORE, Math.max(0, Math.floor(value))) : 0;
+}
+
+function clampLevel(value, fallback = DEFAULT_LEVEL) {
+  return Number.isInteger(value) ? Math.min(9, Math.max(1, value)) : fallback;
+}
+
+function normalizeMazeIndex(value, fallback = 0) {
+  return Number.isInteger(value)
+    ? ((value % MAZES.length) + MAZES.length) % MAZES.length
+    : fallback;
+}
 
 export function createMemoryStorage() {
   const map = new Map();
@@ -43,13 +58,10 @@ function loadHighScore(storage) {
     const raw = storage?.getItem('snake3310_topscore');
     if (!raw) return { score: 0, mazeIndex: 0, level: DEFAULT_LEVEL };
     const parsed = JSON.parse(raw);
-    const normalizedMaze = Number.isInteger(parsed.mazeIndex)
-      ? ((parsed.mazeIndex % MAZES.length) + MAZES.length) % MAZES.length
-      : 0;
     return {
-      score: Number.isFinite(parsed.score) ? Math.max(0, Math.floor(parsed.score)) : 0,
-      mazeIndex: normalizedMaze,
-      level: Number.isInteger(parsed.level) ? Math.min(9, Math.max(1, parsed.level)) : DEFAULT_LEVEL,
+      score: clampScore(parsed.score),
+      mazeIndex: normalizeMazeIndex(parsed.mazeIndex, 0),
+      level: clampLevel(parsed.level, DEFAULT_LEVEL),
     };
   } catch {
     return { score: 0, mazeIndex: 0, level: DEFAULT_LEVEL };
@@ -67,17 +79,15 @@ function saveHighScore(storage, record) {
 function loadPrefs(storage) {
   try {
     const raw = storage?.getItem('snake3310_prefs');
-    if (!raw) return { level: DEFAULT_LEVEL, mazeIndex: 0 };
+    if (!raw) return { level: DEFAULT_LEVEL, mazeIndex: 0, soundEnabled: true };
     const parsed = JSON.parse(raw);
-    const normalizedMaze = Number.isInteger(parsed.mazeIndex)
-      ? ((parsed.mazeIndex % MAZES.length) + MAZES.length) % MAZES.length
-      : 0;
     return {
-      level: Number.isInteger(parsed.level) ? Math.min(9, Math.max(1, parsed.level)) : DEFAULT_LEVEL,
-      mazeIndex: normalizedMaze,
+      level: clampLevel(parsed.level, DEFAULT_LEVEL),
+      mazeIndex: normalizeMazeIndex(parsed.mazeIndex, 0),
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
     };
   } catch {
-    return { level: DEFAULT_LEVEL, mazeIndex: 0 };
+    return { level: DEFAULT_LEVEL, mazeIndex: 0, soundEnabled: true };
   }
 }
 
@@ -99,9 +109,11 @@ export class SnakeEngine {
     this.highScore = saved;
     const savedPrefs = loadPrefs(this.storage);
 
-    this.level = options.level ?? savedPrefs.level; // 1..9
-    this.mazeIndex = options.mazeIndex ?? savedPrefs.mazeIndex;
-    this.soundEnabled = options.soundEnabled ?? true;
+    this.level = clampLevel(options.level, savedPrefs.level); // 1..9
+    this.mazeIndex = normalizeMazeIndex(options.mazeIndex, savedPrefs.mazeIndex);
+    this.soundEnabled = options.soundEnabled !== undefined
+      ? Boolean(options.soundEnabled)
+      : savedPrefs.soundEnabled;
 
     this.mode = options.skipSplash ? 'menu' : 'splash';
     this.splashElapsedMs = 0;
@@ -192,11 +204,20 @@ export class SnakeEngine {
     this._emit('start');
   }
 
+  _savePrefs() {
+    savePrefs(this.storage, {
+      level: this.level,
+      mazeIndex: this.mazeIndex,
+      soundEnabled: this.soundEnabled,
+    });
+  }
+
   resumeGame() {
     if (!this.hasPausedGame) {
       this.startNewGame();
       return;
     }
+    this.hasPausedGame = false;
     this.mode = 'playing';
     this.stepAccumulatorMs = 0;
     this._emit('select');
@@ -213,6 +234,7 @@ export class SnakeEngine {
 
   toggleSound() {
     this.soundEnabled = !this.soundEnabled;
+    this._savePrefs();
     this._emit('sound-toggle', { enabled: this.soundEnabled });
   }
 
@@ -236,39 +258,58 @@ export class SnakeEngine {
 
     // During collision grace, let the player replace a fatal turn OR queue a 2nd turn after a safe rescue
     if (this.inCollisionGrace) {
-      if (
+      const hasSafeRescue =
         this.turnQueue.length > 0 &&
-        dir === OPPOSITE[this.direction] &&
-        dir !== this.turnQueue[0] &&
-        dir !== OPPOSITE[this.turnQueue[0]] &&
-        !this._isFatalCell(this._computeNextHead(this.turnQueue[0]))
-      ) {
-        this.turnQueue = [this.turnQueue[0], dir];
+        !this._isFatalCell(this._computeNextHead(this.turnQueue[0]));
+
+      if (hasSafeRescue) {
+        const firstDir = this.turnQueue[0];
+        if (dir === firstDir) return false;
+        if (dir !== OPPOSITE[firstDir]) {
+          // Queue or update 2nd turn perpendicular to safe rescue (covers both U-turn and obstacle dodge)
+          if (this.turnQueue.length === 2 && this.turnQueue[1] === dir) {
+            return false;
+          }
+          this.turnQueue = [firstDir, dir];
+          return true;
+        }
+        // Switching rescue to opposite perpendicular direction: only if non-reversing and safe
+        if (dir === OPPOSITE[this.direction] || this._isFatalCell(this._computeNextHead(dir))) {
+          return false;
+        }
+        this.turnQueue = [dir];
         return true;
       }
+
       if (dir === OPPOSITE[this.direction]) return false;
+      if (this.turnQueue.length === 1 && this.turnQueue[0] === dir) return false;
       this.turnQueue = [dir];
       return true;
     }
 
-    const lastDir = this.turnQueue.length > 0
-      ? this.turnQueue[this.turnQueue.length - 1]
-      : this.direction;
+    if (this.turnQueue.length === 0) {
+      if (dir === this.direction || dir === OPPOSITE[this.direction]) {
+        return false;
+      }
+      this.turnQueue.push(dir);
+      return true;
+    }
 
-    if (dir === lastDir || dir === OPPOSITE[lastDir]) {
+    const firstDir = this.turnQueue[0];
+    if (dir === firstDir || dir === OPPOSITE[firstDir]) {
       return false;
     }
 
-    if (this.turnQueue.length < 2) {
+    if (this.turnQueue.length === 1) {
       this.turnQueue.push(dir);
-    } else {
-      // Allow updating second queued turn if player corrects quickly
-      const firstDir = this.turnQueue[0];
-      if (dir !== firstDir && dir !== OPPOSITE[firstDir]) {
-        this.turnQueue[1] = dir;
-      }
+      return true;
     }
 
+    // Allow updating second queued turn if player corrects quickly
+    if (this.turnQueue[1] === dir) {
+      return false;
+    }
+    this.turnQueue[1] = dir;
     return true;
   }
 
@@ -382,17 +423,17 @@ export class SnakeEngine {
         if (next !== this.level) {
           this.level = next;
           this._discardPausedGameForSettingChange();
-          savePrefs(this.storage, { level: this.level, mazeIndex: this.mazeIndex });
+          this._savePrefs();
+          this._emit('nav');
         }
-        this._emit('nav');
       } else if (dir === 'left' || dir === 'down') {
         const next = Math.max(1, this.level - 1);
         if (next !== this.level) {
           this.level = next;
           this._discardPausedGameForSettingChange();
-          savePrefs(this.storage, { level: this.level, mazeIndex: this.mazeIndex });
+          this._savePrefs();
+          this._emit('nav');
         }
-        this._emit('nav');
       }
       return;
     }
@@ -401,18 +442,19 @@ export class SnakeEngine {
       if (dir === 'down' || dir === 'right') {
         this.mazeIndex = (this.mazeIndex + 1) % MAZES.length;
         this._discardPausedGameForSettingChange();
-        savePrefs(this.storage, { level: this.level, mazeIndex: this.mazeIndex });
+        this._savePrefs();
         this._emit('nav');
       } else if (dir === 'up' || dir === 'left') {
         this.mazeIndex = (this.mazeIndex - 1 + MAZES.length) % MAZES.length;
         this._discardPausedGameForSettingChange();
-        savePrefs(this.storage, { level: this.level, mazeIndex: this.mazeIndex });
+        this._savePrefs();
         this._emit('nav');
       }
     }
   }
 
   update(dtMs) {
+    if (!Number.isFinite(dtMs)) return;
     const dt = Math.min(100, Math.max(0, dtMs));
 
     if (this.mode === 'splash') {
@@ -508,8 +550,9 @@ export class SnakeEngine {
 
     if (this._isFatalCell(nextPos)) {
       if (!this.inCollisionGrace) {
-        // Authentic Snake II 1-tick collision grace: give the player one beat to turn away
+        // Authentic Snake II 1-tick collision grace: give the player one full beat to turn away
         this.inCollisionGrace = true;
+        this.stepAccumulatorMs = 0;
         return;
       }
 
@@ -546,7 +589,6 @@ export class SnakeEngine {
       this.foodsSinceBonus += 1;
       this.bulges.push({ x: newHead.x, y: newHead.y });
       this._recordHighScoreIfNeeded();
-      this._emit('eat', { score: this.score });
     }
 
     if (
@@ -602,7 +644,7 @@ export class SnakeEngine {
         this.food = this._spawnFood();
       }
       if (!this.food) {
-        // Board completely filled -> Victory!
+        // Board completely filled -> Victory! (skip 'eat' so victory fanfare plays cleanly)
         this.bonus = null;
         this.mode = 'victory';
         this.hasPausedGame = false;
@@ -610,6 +652,8 @@ export class SnakeEngine {
         this._emit('victory', { score: this.score, isNewHighScore: this.isNewHighScore });
         return;
       }
+
+      this._emit('eat', { score: this.score });
 
       if (this.foodsSinceBonus >= BONUS_INTERVAL && !this.bonus) {
         const spawned = this._spawnBonus();

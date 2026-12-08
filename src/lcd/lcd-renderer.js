@@ -30,15 +30,21 @@ export const PLAYFIELD_ORIGIN_X = 2;
 export const PLAYFIELD_ORIGIN_Y = 10;
 export const CELL_SIZE = 4;
 
+function formatScore(score) {
+  const safe = Number.isFinite(score) ? Math.min(9999, Math.max(0, Math.floor(score))) : 0;
+  return String(safe).padStart(4, '0');
+}
+
 export class LcdRenderer {
   constructor(lang = 'ru') {
-    this.lang = lang;
+    this.lang = lang === 'en' ? 'en' : 'ru';
     this.pixels = new Uint8Array(LCD_WIDTH * LCD_HEIGHT);
     // Float persistence buffer emulating real STN LCD liquid-crystal inertia
     this.display = new Float32Array(LCD_WIDTH * LCD_HEIGHT);
     // Packed RGBA Uint8Array ready for THREE.DataTexture upload
     this.rgba = new Uint8Array(LCD_WIDTH * LCD_HEIGHT * 4);
     this.rgba.fill(0);
+    this._rgbaInitialized = false;
   }
 
   setLang(lang) {
@@ -145,13 +151,22 @@ export class LcdRenderer {
       default:
         this._renderMenu(engine);
     }
+
+    if (!this._rgbaInitialized) return true;
+    for (let i = 0; i < this.pixels.length; i++) {
+      if (this.pixels[i] !== this.display[i]) return true;
+    }
+    return false;
   }
 
   // Advances liquid crystal response inertia and writes into this.rgba
+  // Returns true if any RGBA byte changed (i.e. GPU texture needs upload)
   stepPersistence(dtSec, instant = false) {
+    const dt = Number.isFinite(dtSec) ? Math.max(0, dtSec) : 0;
     // Authentic 3310 STN LCD: turn-on ~35ms, turn-off ~75ms
-    const riseAlpha = instant ? 1 : 1 - Math.exp(-dtSec / 0.022);
-    const fallAlpha = instant ? 1 : 1 - Math.exp(-dtSec / 0.055);
+    const riseAlpha = instant ? 1 : 1 - Math.exp(-dt / 0.022);
+    const fallAlpha = instant ? 1 : 1 - Math.exp(-dt / 0.055);
+    let changed = !this._rgbaInitialized;
 
     for (let i = 0; i < this.pixels.length; i++) {
       const target = this.pixels[i];
@@ -166,11 +181,17 @@ export class LcdRenderer {
 
       const byte = Math.round(clamped * 255);
       const o = i * 4;
-      this.rgba[o] = byte;
-      this.rgba[o + 1] = byte;
-      this.rgba[o + 2] = byte;
-      this.rgba[o + 3] = 255;
+      if (this.rgba[o] !== byte || this.rgba[o + 3] !== 255) {
+        this.rgba[o] = byte;
+        this.rgba[o + 1] = byte;
+        this.rgba[o + 2] = byte;
+        this.rgba[o + 3] = 255;
+        changed = true;
+      }
     }
+
+    this._rgbaInitialized = true;
+    return changed;
   }
 
   _renderSplash(nowMs) {
@@ -232,10 +253,11 @@ export class LcdRenderer {
     this.drawHLine(0, 7, LCD_WIDTH, 1);
 
     const items = engine.mainMenuItems;
+    const activeIdx = Math.min(items.length - 1, Math.max(0, engine.menuIndex));
     const visibleCount = 4;
     let startIdx = 0;
-    if (engine.menuIndex >= visibleCount) {
-      startIdx = engine.menuIndex - visibleCount + 1;
+    if (activeIdx >= visibleCount) {
+      startIdx = activeIdx - visibleCount + 1;
     }
 
     for (let slot = 0; slot < visibleCount; slot++) {
@@ -244,7 +266,7 @@ export class LcdRenderer {
       const item = items[idx];
       const label = this._menuItemLabel(item, engine);
       const rowY = 9 + slot * 7;
-      const isSelected = idx === engine.menuIndex;
+      const isSelected = idx === activeIdx;
 
       if (isSelected) {
         this.fillRect(2, rowY, LCD_WIDTH - 8, 7, 1);
@@ -260,7 +282,7 @@ export class LcdRenderer {
     const trackHeight = 28;
     this.drawVLine(trackX, trackTop, trackHeight, 1);
     const thumbH = Math.max(4, Math.floor(trackHeight / items.length));
-    const thumbY = trackTop + Math.round((engine.menuIndex / Math.max(1, items.length - 1)) * (trackHeight - thumbH));
+    const thumbY = trackTop + Math.round((activeIdx / Math.max(1, items.length - 1)) * (trackHeight - thumbH));
     this.fillRect(trackX - 1, thumbY, 3, thumbH, 1);
 
     this._renderSoftkey(this.t.select);
@@ -311,18 +333,24 @@ export class LcdRenderer {
       this.strokeRect(ox - 2, oy - 2, previewW + 4, previewH + 4, 1);
       this.strokeRect(ox - 1, oy - 1, previewW + 2, previewH + 2, 1);
     } else {
-      // Symmetrical dashed border to clearly signify wrap-around edges
+      // Exact mirror-symmetrical dashed border to signify wrap-around edges
+      // Top/bottom: 42px interior (21..62) -> 11 dashes of 2px with 2px gaps
+      // Left/right: 20px interior (13..32) -> 7 dashes of 2px with 1px gaps
       const left = ox - 2;
       const right = ox + previewW + 1;
       const top = oy - 2;
       const bottom = oy + previewH + 1;
-      for (let x = left + 1; x <= right - 1; x += 2) {
-        this.setPixel(x, top, 1);
-        this.setPixel(x, bottom, 1);
+      for (let x = left + 1; x <= right - 1; x++) {
+        if ((x - (left + 1)) % 4 < 2) {
+          this.setPixel(x, top, 1);
+          this.setPixel(x, bottom, 1);
+        }
       }
-      for (let y = top + 1; y <= bottom - 1; y += 2) {
-        this.setPixel(left, y, 1);
-        this.setPixel(right, y, 1);
+      for (let y = top + 1; y <= bottom - 1; y++) {
+        if ((y - (top + 1)) % 3 < 2) {
+          this.setPixel(left, y, 1);
+          this.setPixel(right, y, 1);
+        }
       }
     }
 
@@ -337,7 +365,7 @@ export class LcdRenderer {
     this.drawCenteredText(this.t.topScore, 1, 1);
     this.drawHLine(0, 7, LCD_WIDTH, 1);
 
-    const scoreStr = String(engine.highScore.score).padStart(4, '0');
+    const scoreStr = formatScore(engine.highScore.score);
     this.drawCenteredText(scoreStr, 14, 1);
 
     const mazeName = this._mazeLabel(getMazeByIndex(engine.highScore.mazeIndex));
@@ -358,15 +386,15 @@ export class LcdRenderer {
     }
 
     this.drawHLine(10, 13, LCD_WIDTH - 20, 1);
-    this.drawCenteredText(`${this.t.scorePrefix} ${String(engine.score).padStart(4, '0')}`, 18, 1);
-    this.drawCenteredText(`${this.t.bestPrefix} ${String(engine.highScore.score).padStart(4, '0')}`, 27, 1);
+    this.drawCenteredText(`${this.t.scorePrefix} ${formatScore(engine.score)}`, 18, 1);
+    this.drawCenteredText(`${this.t.bestPrefix} ${formatScore(engine.highScore.score)}`, 27, 1);
 
     this._renderSoftkey(this.t.play);
   }
 
   _renderGame(engine) {
     // 1. Top HUD bar
-    const scoreStr = String(Math.min(9999, engine.score)).padStart(4, '0');
+    const scoreStr = formatScore(engine.score);
     this.drawText(scoreStr, 2, 0, 1);
 
     // Bonus critter HUD icon + countdown on top-right (aligned to 2px right margin)

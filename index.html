@@ -2,7 +2,9 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Retro 3D 3310 Snake II clone (SHMOKIA 3310) built from scratch with Three.js" />
+    <meta name="theme-color" content="#0b1019" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -12,11 +14,22 @@
   </head>
   <body>
     <div id="app">
-      <canvas id="scene-canvas" aria-label="3D SHMOKIA 3310 Змейка II"></canvas>
+      <canvas id="scene-canvas" role="img" aria-label="3D SHMOKIA 3310 Змейка II"></canvas>
+
+      <div id="webgl-fallback" class="webgl-fallback" role="alert" hidden>
+        <div class="webgl-fallback-card">
+          <h1 id="webgl-error-title">WebGL недоступен</h1>
+          <p id="webgl-error-body">Не удалось инициализировать 3D-рендерер. Включите аппаратное ускорение или WebGL в настройках браузера и перезагрузите страницу.</p>
+        </div>
+      </div>
+
+      <div id="webgl-context-banner" class="webgl-context-banner" role="status" aria-live="polite" hidden>
+        Контекст WebGL потерян — ожидание восстановления…
+      </div>
 
       <header class="hud-top">
         <div class="brand">
-          <span class="brand-dot"></span>
+          <span class="brand-dot" aria-hidden="true"></span>
           <span class="brand-title">SHMOKIA 3310</span>
           <span class="brand-sub" id="brand-sub">ЗМЕЙКА II · THREE.JS</span>
         </div>
@@ -41,18 +54,18 @@
           <button type="button" id="btn-sound" class="icon-btn active" aria-pressed="true" title="Звук пьезодинамика (M)">
             Звук
           </button>
+        </div>
 
-          <div class="cover-swatches" id="group-covers" role="group" aria-label="Цвет корпуса">
-            <button type="button" data-cover="navy" class="swatch active" aria-pressed="true" style="--c:#243354" title="Тёмно-синий" aria-label="Тёмно-синий"></button>
-            <button type="button" data-cover="silver" class="swatch" aria-pressed="false" style="--c:#9ca6b5" title="Серебристый" aria-label="Серебристый"></button>
-            <button type="button" data-cover="red" class="swatch" aria-pressed="false" style="--c:#8e2532" title="Бордовый" aria-label="Бордовый"></button>
-            <button type="button" data-cover="yellow" class="swatch" aria-pressed="false" style="--c:#c69828" title="Песочно-жёлтый" aria-label="Песочно-жёлтый"></button>
-          </div>
+        <div class="cover-swatches" id="group-covers" role="group" aria-label="Цвет корпуса">
+          <button type="button" data-cover="navy" class="swatch active" aria-pressed="true" style="--c:#243354" title="Тёмно-синий" aria-label="Тёмно-синий"></button>
+          <button type="button" data-cover="silver" class="swatch" aria-pressed="false" style="--c:#9ca6b5" title="Серебристый" aria-label="Серебристый"></button>
+          <button type="button" data-cover="red" class="swatch" aria-pressed="false" style="--c:#8e2532" title="Бордовый" aria-label="Бордовый"></button>
+          <button type="button" data-cover="yellow" class="swatch" aria-pressed="false" style="--c:#c69828" title="Песочно-жёлтый" aria-label="Песочно-жёлтый"></button>
         </div>
       </header>
 
       <section id="touch-pad" class="touch-pad" role="group" aria-label="Экранный пульт" hidden>
-        <div id="dpad-zone" class="dpad" aria-label="Крестовина управления">
+        <div id="dpad-zone" class="dpad" role="group" aria-label="Крестовина управления">
           <button type="button" class="dpad-btn dpad-up" data-pad-dir="up" aria-label="Вверх">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6l7 10H5z"/></svg>
           </button>
@@ -87,6 +100,8 @@
           <span class="hint-kbd"><kbd>P</kbd> / <kbd>Esc</kbd> <em id="hint-pause">пауза</em></span>
           <span class="hint-kbd"><kbd>V</kbd> <em id="hint-cam">камера</em></span>
           <span class="hint-kbd"><kbd>L</kbd> <em id="hint-led">подсветка</em></span>
+          <span class="hint-kbd"><kbd>M</kbd> <em id="hint-sound">звук</em></span>
+          <span class="hint-kbd"><kbd>G</kbd> <em id="hint-pad">пульт</em></span>
           <span class="hint-touch" id="hint-touch">Кнопки на 3D-телефоне кликабельны</span>
         </div>
       </footer>

@@ -20,27 +20,42 @@ function createSoftShadowTexture() {
 }
 
 export class PhoneStage {
-  constructor(canvas, phone, { onKeyClick }) {
+  constructor(canvas, phone, { onKeyClick, onContextLost, onContextRestored } = {}) {
     this.canvas = canvas;
     this.phone = phone;
     this.onKeyClick = onKeyClick;
+    this.onContextLost = onContextLost;
+    this.onContextRestored = onContextRestored;
 
     this.cameraMode = 'play'; // 'play' | 'closeup' | 'orbit'
     this.touchPadVisible = false;
+    this.contextLost = false;
+    this.viewportWidth = window.innerWidth || 1280;
+    this.viewportHeight = window.innerHeight || 720;
+
     this.pointerNdc = new THREE.Vector2(0, 0);
     this.parallaxNdc = new THREE.Vector2(0, 0);
     this.smoothPointer = new THREE.Vector2(0, 0);
     this._arcWaypoint = new THREE.Vector3();
+    this._localCamPos = new THREE.Vector3();
     this.raycaster = new THREE.Raycaster();
     this.activePointers = new Set();
     this.tapPointerId = null;
+    this.tapDownKeyId = null;
     this.lastDownHitKey = false;
     this.pointerDownPos = { x: 0, y: 0 };
+
+    this._reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null;
+    this.reducedMotion = this._reducedMotionQuery?.matches ?? false;
+    this._onReducedMotionChange = (e) => {
+      this.reducedMotion = Boolean(e.matches);
+    };
+    this._reducedMotionQuery?.addEventListener?.('change', this._onReducedMotionChange);
 
     this._initRenderer();
     this._initScene();
     this._initControls();
-    this._bindPointerEvents();
+    this._bindEvents();
     this.resize();
     this.camera.position.copy(this.desiredCamPos);
     this.controls.target.copy(this.desiredTarget);
@@ -78,51 +93,52 @@ export class PhoneStage {
     pmrem.dispose();
 
     // Three-point studio lighting
-    const hemi = new THREE.HemisphereLight(0xd9e6ff, 0x151e2c, 0.55);
-    this.scene.add(hemi);
+    this.hemi = new THREE.HemisphereLight(0xd9e6ff, 0x151e2c, 0.55);
+    this.scene.add(this.hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ea, 1.65);
-    keyLight.position.set(6.5, 9.5, 11.0);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 32;
-    keyLight.shadow.camera.left = -8;
-    keyLight.shadow.camera.right = 8;
-    keyLight.shadow.camera.top = 9;
-    keyLight.shadow.camera.bottom = -9;
-    keyLight.shadow.bias = -0.0005;
-    this.scene.add(keyLight);
+    this.keyLight = new THREE.DirectionalLight(0xfff7ea, 1.65);
+    this.keyLight.position.set(6.5, 9.5, 11.0);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 32;
+    this.keyLight.shadow.camera.left = -8;
+    this.keyLight.shadow.camera.right = 8;
+    this.keyLight.shadow.camera.top = 9;
+    this.keyLight.shadow.camera.bottom = -9;
+    this.keyLight.shadow.bias = -0.0005;
+    this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x7fb4ff, 0.85);
-    rimLight.position.set(-7.5, 4.0, -6.0);
-    this.scene.add(rimLight);
-
-    // Subtle dynamic green LED bounce light from the LCD screen
-    this.lcdGlowLight = new THREE.PointLight(0x8fdc2e, 0.85, 8.5, 1.6);
-    this.lcdGlowLight.position.set(0, 2.26, 2.35);
-    this.scene.add(this.lcdGlowLight);
+    this.rimLight = new THREE.DirectionalLight(0x7fb4ff, 0.85);
+    this.rimLight.position.set(-7.5, 4.0, -6.0);
+    this.scene.add(this.rimLight);
 
     // Phone holder group (subtle float & pointer tilt in Play mode)
     this.phoneRig = new THREE.Group();
     this.phoneRig.add(this.phone.root);
     this.scene.add(this.phoneRig);
 
+    // Subtle dynamic green LED bounce light locked to the phone rig
+    this.lcdGlowLight = new THREE.PointLight(0x8fdc2e, 0.85, 8.5, 1.6);
+    this.lcdGlowLight.position.set(0, 2.26, 2.35);
+    this.phoneRig.add(this.lcdGlowLight);
+
     // Subtle grounded studio pedestal shadow beneath the handset
-    const shadowPlane = new THREE.Mesh(
+    this.shadowTex = createSoftShadowTexture();
+    this.shadowPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(7.2, 4.6),
       new THREE.MeshBasicMaterial({
-        map: createSoftShadowTexture(),
+        map: this.shadowTex,
         transparent: true,
         depthWrite: false,
       }),
     );
-    shadowPlane.rotation.x = -Math.PI / 2;
-    shadowPlane.position.set(0, -6.28, -0.2);
-    this.scene.add(shadowPlane);
+    this.shadowPlane.rotation.x = -Math.PI / 2;
+    this.shadowPlane.position.set(0, -6.28, -0.2);
+    this.scene.add(this.shadowPlane);
 
     // Subtle matte studio desk backdrop surface
-    const floor = new THREE.Mesh(
+    this.floor = new THREE.Mesh(
       new THREE.CircleGeometry(28, 48),
       new THREE.MeshStandardMaterial({
         color: 0x0e1522,
@@ -130,10 +146,10 @@ export class PhoneStage {
         metalness: 0.04,
       }),
     );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.set(0, -6.32, 0);
-    floor.receiveShadow = true;
-    this.scene.add(floor);
+    this.floor.rotation.x = -Math.PI / 2;
+    this.floor.position.set(0, -6.32, 0);
+    this.floor.receiveShadow = true;
+    this.scene.add(this.floor);
   }
 
   _initControls() {
@@ -147,18 +163,45 @@ export class PhoneStage {
     this.controls.enabled = false;
     this.orbitTransitionActive = false;
 
-    this.controls.addEventListener('start', () => {
+    this._onControlsStart = () => {
       this.orbitTransitionActive = false;
-    });
+    };
+    this.controls.addEventListener('start', this._onControlsStart);
 
     this.desiredCamPos = new THREE.Vector3(0.45, 0.65, 25.8);
     this.desiredTarget = new THREE.Vector3(0, 0.05, 0.25);
   }
 
+  _flushControlsDamping() {
+    const savedPos = this.camera.position.clone();
+    const savedTarget = this.controls.target.clone();
+    const prevDamping = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = prevDamping;
+    this.camera.position.copy(savedPos);
+    this.controls.target.copy(savedTarget);
+    this.camera.lookAt(this.controls.target);
+  }
+
+  resetInteractionState() {
+    this.activePointers.clear();
+    this.tapPointerId = null;
+    this.tapDownKeyId = null;
+    this.lastDownHitKey = false;
+    this.canvas.style.cursor = this.cameraMode === 'orbit' ? 'grab' : 'default';
+  }
+
   setCameraMode(mode) {
     if (mode !== 'play' && mode !== 'closeup' && mode !== 'orbit') return;
+    const prevMode = this.cameraMode;
+    if (prevMode === 'orbit' && mode !== 'orbit') {
+      this._flushControlsDamping();
+    }
     this.cameraMode = mode;
     this.controls.enabled = mode === 'orbit';
+    this.tapPointerId = null;
+    this.tapDownKeyId = null;
     this.canvas.style.cursor = mode === 'orbit' ? 'grab' : 'default';
     this._updateCameraGoals();
     this.orbitTransitionActive = mode === 'orbit';
@@ -182,36 +225,43 @@ export class PhoneStage {
   }
 
   _updateCameraGoals() {
-    const width = window.innerWidth || 1280;
-    const height = window.innerHeight || 720;
-    const aspect = Math.max(0.42, this.camera.aspect || 1.6);
+    const width = this.viewportWidth || window.innerWidth || 1280;
+    const height = this.viewportHeight || window.innerHeight || 720;
+    const aspect = Math.max(0.25, this.camera.aspect || 1.6);
     const tanHalfV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const tanHalfH = tanHalfV * aspect;
     const isPortrait = aspect < 0.85;
     const isPortraitMobile = width <= 780 && isPortrait;
-    const isShortViewport = height < 520;
+    // Aligned strictly with CSS `@media (max-height: 500px)` and split-pad rule
+    const isShortViewport = height <= 500;
+    const isSplitPad = isShortViewport || (width >= 720 && aspect >= 0.85);
     const padActive = this.touchPadVisible && this.cameraMode !== 'orbit';
 
+    // Exact horizontal half-width budget that keeps the full handset shell (±2.62) clear of split left/right docks
+    const padFootprintPx = isShortViewport ? 162 : 196;
+    const splitHalfFrac = Math.max(0.32, 1 - (2 * (padFootprintPx + 24)) / width);
+    const splitHalfW = 2.62 / splitHalfFrac;
+
     if (this.cameraMode === 'play') {
-      if (padActive && isPortrait) {
-        // Portrait mobile with bottom on-screen console dock: frame upper handset & large LCD cleanly between top HUD and bottom dock
-        const distH = 2.38 / tanHalfH;
-        const distV = 4.65 / tanHalfV;
+      if (padActive && !isSplitPad) {
+        // Portrait bottom console dock: keep full crown + earpiece + LCD + nav keys clearly between top HUD and bottom dock
+        const distH = 2.60 / tanHalfH;
+        const distV = 5.60 / tanHalfV;
         const zDist = Math.max(distH, distV) + 0.95;
-        const targetY = 1.12;
-        this.desiredCamPos.set(0, targetY + 0.15, zDist);
+        const targetY = 1.28;
+        this.desiredCamPos.set(0, targetY + 0.14, zDist);
         this.desiredTarget.set(0, targetY, 0.55);
       } else if (padActive && isShortViewport) {
-        // Landscape mobile with left/right split thumb controls: zoom generously on screen between the two side pads
-        const distV = 2.55 / tanHalfV;
-        const distH = 3.85 / tanHalfH;
-        const zDist = Math.max(distV, distH) + 0.92;
-        this.desiredCamPos.set(0, 2.26, zDist);
-        this.desiredTarget.set(0, 2.26, 0.86);
+        // Landscape mobile with split left/right thumb controls: keep full 5-bar earpiece + SHMOKIA + LCD clear of top HUD & side pads
+        const distV = 3.55 / tanHalfV;
+        const distH = Math.max(4.60, splitHalfW) / tanHalfH;
+        const zDist = Math.max(distV, distH) + 0.95;
+        this.desiredCamPos.set(0, 2.35, zDist);
+        this.desiredTarget.set(0, 2.35, 0.86);
       } else {
-        // Exact frustum fit for entire 3310 handset (height 11.7, width 5.3) with clean HUD clearance
+        // Exact frustum fit for entire 3310 handset (height 11.5, width 5.3) with clean HUD & split-pad clearance
         const halfHeightPad = isShortViewport ? 8.15 : isPortraitMobile ? 7.65 : 7.15;
-        const halfWidthPad = isPortraitMobile ? 3.15 : 3.25;
+        const halfWidthPad = padActive && isSplitPad ? splitHalfW : isPortraitMobile ? 3.15 : 3.25;
         const distV = halfHeightPad / tanHalfV;
         const distH = halfWidthPad / tanHalfH;
         const zDist = Math.max(distV, distH) + 1.05;
@@ -220,20 +270,21 @@ export class PhoneStage {
         this.desiredTarget.set(0, targetY, 0.25);
       }
     } else if (this.cameraMode === 'closeup') {
-      if (padActive && isPortrait) {
-        // Portrait closeup with bottom pad: place LCD + SHMOKIA logo cleanly in the upper 55% above the D-pad
+      if (padActive && !isSplitPad) {
+        // Portrait closeup with bottom pad: place LCD + SHMOKIA logo cleanly above the D-pad
         const distH = 2.08 / tanHalfH;
         const distV = 3.4 / tanHalfV;
         const zDist = Math.max(distH, distV) + 0.92;
         this.desiredCamPos.set(0, 1.38, zDist);
         this.desiredTarget.set(0, 1.38, 0.86);
       } else {
-        // Exact frustum fit for entire 84x48 LCD (3.16 x 1.98) + silver bezel + SHMOKIA badge below top HUD
-        const distV = (isShortViewport ? 2.35 : 2.05) / tanHalfV;
-        const distH = (padActive && isShortViewport ? 3.55 : 2.15) / tanHalfH;
+        // Exact frustum fit for 84x48 LCD + bezel + earpiece clear of top HUD and split left/right side pads
+        const distV = (isShortViewport ? 2.85 : padActive && isSplitPad ? 2.68 : 2.35) / tanHalfV;
+        const distH = (padActive && isSplitPad ? splitHalfW : 2.15) / tanHalfH;
         const zDist = Math.max(distV, distH) + 0.92;
-        this.desiredCamPos.set(0, 2.38, zDist);
-        this.desiredTarget.set(0, 2.38, 0.86);
+        const targetY = isShortViewport ? 2.52 : padActive && isSplitPad ? 2.55 : 2.46;
+        this.desiredCamPos.set(0, targetY, zDist);
+        this.desiredTarget.set(0, targetY, 0.86);
       }
     } else {
       // Full-handset 3/4 showcase angle for 3D Orbit inspection
@@ -245,90 +296,176 @@ export class PhoneStage {
     }
   }
 
-  _bindPointerEvents() {
-    this.canvas.addEventListener('pointermove', (e) => {
+  _setPointerNdc(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    return true;
+  }
+
+  _bindEvents() {
+    this._onPointerMove = (e) => {
       if (e.pointerType !== 'mouse') return;
-      const rect = this.canvas.getBoundingClientRect();
-      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      if (!this._setPointerNdc(e.clientX, e.clientY)) return;
       this.parallaxNdc.copy(this.pointerNdc);
 
-      const hit = this._pickKey();
+      if (this.cameraMode === 'orbit' && e.buttons !== 0) {
+        this.canvas.style.cursor = 'grabbing';
+        return;
+      }
+
+      const hit = this._pickKey(false);
       this.canvas.style.cursor = hit
         ? 'pointer'
         : this.cameraMode === 'orbit'
           ? 'grab'
           : 'default';
-    });
+    };
 
-    this.canvas.addEventListener('pointerdown', (e) => {
+    this._onPointerDown = (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       this.activePointers.add(e.pointerId);
       if (this.activePointers.size > 1) {
         // Multi-touch gesture (e.g., pinch zoom) cancels single-key tap
         this.tapPointerId = null;
+        this.tapDownKeyId = null;
         this.lastDownHitKey = false;
         return;
       }
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
 
-      const rect = this.canvas.getBoundingClientRect();
-      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      // In Play/Closeup modes OrbitControls is disabled: trigger 3D keys immediately on pointerdown for zero-latency gameplay
-      if (this.cameraMode !== 'orbit') {
-        const keyId = this._pickKey(e.pointerType !== 'mouse');
-        if (keyId && this.onKeyClick) {
-          this.lastDownHitKey = true;
-          this.tapPointerId = null;
-          this.onKeyClick(keyId);
-          return;
-        }
+      if (!this._setPointerNdc(e.clientX, e.clientY)) {
+        this.tapPointerId = null;
+        this.tapDownKeyId = null;
+        this.lastDownHitKey = false;
+        return;
       }
 
+      // In Play/Closeup modes OrbitControls is disabled: trigger 3D keys immediately on pointerdown only
+      if (this.cameraMode !== 'orbit') {
+        const keyId = this._pickKey(e.pointerType !== 'mouse');
+        this.tapPointerId = null;
+        this.tapDownKeyId = null;
+        if (keyId && this.onKeyClick) {
+          this.lastDownHitKey = true;
+          this.onKeyClick(keyId);
+        } else {
+          this.lastDownHitKey = false;
+        }
+        return;
+      }
+
+      // In Orbit mode defer key activation to pointerup only if pointerdown & pointerup hit the same key without dragging
       this.lastDownHitKey = false;
       this.tapPointerId = e.pointerId;
-    });
-
-    const releasePointer = (e) => {
-      this.activePointers.delete(e.pointerId);
-      if (e.pointerId === this.tapPointerId) {
-        this.tapPointerId = null;
+      this.tapDownKeyId = this._pickKey(e.pointerType !== 'mouse');
+      if (e.pointerType === 'mouse' && !this.tapDownKeyId) {
+        this.canvas.style.cursor = 'grabbing';
       }
     };
 
-    window.addEventListener('pointercancel', releasePointer);
+    this._releasePointer = (e) => {
+      this.activePointers.delete(e.pointerId);
+      if (e.pointerId === this.tapPointerId) {
+        this.tapPointerId = null;
+        this.tapDownKeyId = null;
+      }
+      if (this.activePointers.size === 0) {
+        this.lastDownHitKey = false;
+      }
+    };
 
-    this.canvas.addEventListener('pointerup', (e) => {
+    this._onCanvasPointerUp = (e) => {
       const wasTapCandidate = e.pointerId === this.tapPointerId;
-      releasePointer(e);
-      if (!wasTapCandidate) return;
+      const downKeyId = this.tapDownKeyId;
+      this._releasePointer(e);
+
+      if (this.cameraMode === 'orbit' && e.pointerType === 'mouse') {
+        if (this._setPointerNdc(e.clientX, e.clientY)) {
+          this.canvas.style.cursor = this._pickKey(false) ? 'pointer' : 'grab';
+        } else {
+          this.canvas.style.cursor = 'grab';
+        }
+      }
+
+      if (!wasTapCandidate || this.cameraMode !== 'orbit' || !downKeyId) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
       const dx = e.clientX - this.pointerDownPos.x;
       const dy = e.clientY - this.pointerDownPos.y;
       const maxDrift = e.pointerType === 'touch' ? 16 : 8;
-      if (Math.hypot(dx, dy) > maxDrift) return; // Ignore orbit drag / swipe release
+      if (Math.hypot(dx, dy) > maxDrift) return;
 
-      const rect = this.canvas.getBoundingClientRect();
-      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      const keyId = this._pickKey(e.pointerType !== 'mouse');
-      if (keyId && this.onKeyClick) {
-        this.onKeyClick(keyId);
+      if (!this._setPointerNdc(e.clientX, e.clientY)) return;
+      const upKeyId = this._pickKey(e.pointerType !== 'mouse');
+      if (upKeyId === downKeyId && this.onKeyClick) {
+        this.onKeyClick(downKeyId);
       }
-    });
+    };
 
-    window.addEventListener('pointerup', (e) => {
+    this._onWindowPointerUp = (e) => {
       if (e.target !== this.canvas) {
-        releasePointer(e);
+        this._releasePointer(e);
+        if (this.cameraMode === 'orbit' && e.pointerType === 'mouse') {
+          this.canvas.style.cursor = 'grab';
+        }
       }
-    });
+    };
+
+    this._onBlur = () => {
+      this.resetInteractionState();
+    };
+
+    this._onVisibilityChange = () => {
+      if (document.hidden) {
+        this.resetInteractionState();
+      }
+    };
+
+    this._onContextMenu = () => {
+      this.resetInteractionState();
+    };
+
+    this._onContextLost = (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      this.resetInteractionState();
+      this.onContextLost?.();
+    };
+
+    this._onContextRestored = () => {
+      this.contextLost = false;
+      this.resize();
+      this.onContextRestored?.();
+    };
+
+    this.canvas.addEventListener('pointermove', this._onPointerMove);
+    this.canvas.addEventListener('pointerdown', this._onPointerDown);
+    this.canvas.addEventListener('pointerup', this._onCanvasPointerUp);
+    this.canvas.addEventListener('contextmenu', this._onContextMenu);
+    this.canvas.addEventListener('webglcontextlost', this._onContextLost);
+    this.canvas.addEventListener('webglcontextrestored', this._onContextRestored);
+    window.addEventListener('pointercancel', this._releasePointer);
+    window.addEventListener('pointerup', this._onWindowPointerUp);
+    window.addEventListener('blur', this._onBlur);
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver(() => this.resize());
+      this._resizeObserver.observe(this.canvas.parentElement ?? this.canvas);
+    }
   }
 
   _pickKey(forgiving = false) {
+    // Reject clicks/hovers from behind the phone so rays cannot pass through the solid shell
+    this.phone.root.updateMatrixWorld();
+    this._localCamPos.copy(this.camera.position);
+    this.phone.root.worldToLocal(this._localCamPos);
+    if (this._localCamPos.z <= 0.85) {
+      return null;
+    }
+
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const exactHits = this.raycaster.intersectObjects(this.phone.interactiveMeshes, false);
     if (exactHits.length > 0) {
@@ -344,9 +481,12 @@ export class PhoneStage {
   }
 
   resize() {
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    this.camera.aspect = width / Math.max(1, height);
+    const container = this.canvas.parentElement ?? this.canvas;
+    const width = Math.max(1, Math.round(container.clientWidth || window.innerWidth || 1280));
+    const height = Math.max(1, Math.round(container.clientHeight || window.innerHeight || 720));
+    this.viewportWidth = width;
+    this.viewportHeight = height;
+    this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
@@ -354,6 +494,12 @@ export class PhoneStage {
   }
 
   _lerpCameraAvoidingPhone(smooth) {
+    if (smooth >= 1) {
+      this.camera.position.copy(this.desiredCamPos);
+      this.controls.target.copy(this.desiredTarget);
+      this.camera.lookAt(this.controls.target);
+      return;
+    }
     // If transitioning from behind the handset back to the front, arc around the side instead of clipping through it
     if (this.camera.position.z < 0.25 && this.desiredCamPos.z > 1.0) {
       const sideSign = this.camera.position.x < 0 ? -1 : 1;
@@ -368,19 +514,26 @@ export class PhoneStage {
   }
 
   update(dtSec, elapsedSec) {
-    const smooth = 1 - Math.exp(-dtSec * 6.5);
+    if (this.contextLost) return;
+
+    const smooth = this.reducedMotion ? 1 : 1 - Math.exp(-dtSec * 6.5);
     this.smoothPointer.lerp(this.parallaxNdc, smooth);
 
     // Sync ambient green screen glow light with LCD backlight state
     this.lcdGlowLight.intensity = 0.08 + this.phone.backlightValue * 0.95;
 
     if (this.cameraMode === 'play') {
-      // Subtle living studio presence: gentle mouse parallax, zero distraction to LCD readability
-      const targetRotY = this.smoothPointer.x * 0.14 - 0.03;
-      const targetRotX = -this.smoothPointer.y * 0.07 + 0.03;
-      this.phoneRig.rotation.y += (targetRotY - this.phoneRig.rotation.y) * smooth;
-      this.phoneRig.rotation.x += (targetRotX - this.phoneRig.rotation.x) * smooth;
-      this.phoneRig.position.y = Math.sin(elapsedSec * 1.15) * 0.055;
+      if (this.reducedMotion) {
+        this.phoneRig.rotation.set(0, 0, 0);
+        this.phoneRig.position.y = 0;
+      } else {
+        // Subtle living studio presence: gentle mouse parallax, zero distraction to LCD readability
+        const targetRotY = this.smoothPointer.x * 0.14 - 0.03;
+        const targetRotX = -this.smoothPointer.y * 0.07 + 0.03;
+        this.phoneRig.rotation.y += (targetRotY - this.phoneRig.rotation.y) * smooth;
+        this.phoneRig.rotation.x += (targetRotX - this.phoneRig.rotation.x) * smooth;
+        this.phoneRig.position.y = Math.sin(elapsedSec * 1.15) * 0.055;
+      }
 
       this._lerpCameraAvoidingPhone(smooth);
     } else if (this.cameraMode === 'closeup') {
@@ -394,21 +547,59 @@ export class PhoneStage {
       // Free 3D Orbit inspection (smoothly frames full handset on entry until user drags)
       this.phoneRig.rotation.y += (0 - this.phoneRig.rotation.y) * smooth;
       this.phoneRig.rotation.x += (0 - this.phoneRig.rotation.x) * smooth;
-      this.phoneRig.position.y = Math.sin(elapsedSec * 1.15) * 0.055;
+      this.phoneRig.position.y = this.reducedMotion ? 0 : Math.sin(elapsedSec * 1.15) * 0.055;
 
       if (this.orbitTransitionActive) {
-        this.camera.position.lerp(this.desiredCamPos, smooth);
-        this.controls.target.lerp(this.desiredTarget, smooth);
-        if (
-          this.camera.position.distanceTo(this.desiredCamPos) < 0.08 &&
-          this.controls.target.distanceTo(this.desiredTarget) < 0.04
-        ) {
+        if (smooth >= 1) {
+          this.camera.position.copy(this.desiredCamPos);
+          this.controls.target.copy(this.desiredTarget);
           this.orbitTransitionActive = false;
+        } else {
+          this.camera.position.lerp(this.desiredCamPos, smooth);
+          this.controls.target.lerp(this.desiredTarget, smooth);
+          if (
+            this.camera.position.distanceTo(this.desiredCamPos) < 0.08 &&
+            this.controls.target.distanceTo(this.desiredTarget) < 0.04
+          ) {
+            this.orbitTransitionActive = false;
+          }
         }
       }
       this.controls.update();
     }
 
     this.renderer.render(this.scene, this.camera);
+  }
+
+  dispose() {
+    this.canvas.removeEventListener('pointermove', this._onPointerMove);
+    this.canvas.removeEventListener('pointerdown', this._onPointerDown);
+    this.canvas.removeEventListener('pointerup', this._onCanvasPointerUp);
+    this.canvas.removeEventListener('contextmenu', this._onContextMenu);
+    this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
+    window.removeEventListener('pointercancel', this._releasePointer);
+    window.removeEventListener('pointerup', this._onWindowPointerUp);
+    window.removeEventListener('blur', this._onBlur);
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
+    this._reducedMotionQuery?.removeEventListener?.('change', this._onReducedMotionChange);
+    this._resizeObserver?.disconnect();
+
+    this.controls.removeEventListener('start', this._onControlsStart);
+    this.controls.dispose();
+
+    this.shadowPlane.geometry.dispose();
+    this.shadowPlane.material.dispose();
+    this.shadowTex.dispose();
+
+    this.floor.geometry.dispose();
+    this.floor.material.dispose();
+
+    this.keyLight.shadow?.map?.dispose?.();
+    this.scene.environment = null;
+    this.envRT?.dispose();
+
+    this.renderer.dispose();
+    this.resetInteractionState();
   }
 }

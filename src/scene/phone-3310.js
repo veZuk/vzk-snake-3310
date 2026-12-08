@@ -420,6 +420,7 @@ export class Phone3310 {
 
     this.backlightTarget = 1.0;
     this.backlightValue = 1.0;
+    this._lastEmissiveBacklight = -1;
 
     // 84x48 monochrome DataTexture updated each frame from LcdRenderer
     this.lcdTexture = new THREE.DataTexture(
@@ -503,6 +504,22 @@ export class Phone3310 {
       opacity: 0,
       depthWrite: false,
       colorWrite: false,
+    });
+
+    this.numericSideMat = new THREE.MeshStandardMaterial({
+      color: 0xb7c0ce,
+      roughness: 0.4,
+      metalness: 0.15,
+      emissive: new THREE.Color(0x62b81f),
+      emissiveIntensity: 0.30,
+    });
+
+    this.navSideMat = new THREE.MeshStandardMaterial({
+      color: 0xb7c0ce,
+      roughness: 0.4,
+      metalness: 0.15,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 0.0,
     });
   }
 
@@ -705,15 +722,9 @@ export class Phone3310 {
       roughness: 0.34,
       metalness: 0.12,
       emissive: new THREE.Color(emissiveGlow ? 0x3b6e12 : 0x000000),
-      emissiveIntensity: emissiveGlow ? 0.14 : 0.0,
+      emissiveIntensity: emissiveGlow ? 0.16 : 0.0,
     });
-    const sideMat = new THREE.MeshStandardMaterial({
-      color: 0xb7c0ce,
-      roughness: 0.4,
-      metalness: 0.15,
-      emissive: new THREE.Color(emissiveGlow ? 0x62b81f : 0x000000),
-      emissiveIntensity: emissiveGlow ? 0.25 : 0.0,
-    });
+    const sideMat = emissiveGlow ? this.numericSideMat : this.navSideMat;
 
     const mesh = new THREE.Mesh(geo, [topMat, sideMat]);
     mesh.position.set(x, y, z);
@@ -727,7 +738,7 @@ export class Phone3310 {
       const collarShape = createRoundedRectShape(width + 0.12, height + 0.12, radius + 0.04);
       const collarGeo = new THREE.ShapeGeometry(collarShape, 12);
       const collar = new THREE.Mesh(collarGeo, this.ledBedMat);
-      collar.position.set(x, y, 0.824);
+      collar.position.set(x, y, 0.828);
       collar.rotation.z = rotZ;
       this.root.add(collar);
     }
@@ -904,18 +915,30 @@ export class Phone3310 {
     entry.press = 1.0;
   }
 
-  update(dtSec) {
-    // Upload updated 84x48 persistence buffer to GPU
-    this.lcdTexture.needsUpdate = true;
+  updateLcd(dirty = true) {
+    if (dirty) {
+      this.lcdTexture.needsUpdate = true;
+    }
+  }
+
+  update(dtSec, lcdDirty = true) {
+    // Upload updated 84x48 persistence buffer to GPU only when changed
+    this.updateLcd(lcdDirty);
 
     // Smoothly transition backlight LED state
     const ledLerp = 1 - Math.exp(-dtSec * 12);
     this.backlightValue += (this.backlightTarget - this.backlightValue) * ledLerp;
+    if (Math.abs(this.backlightTarget - this.backlightValue) < 0.0005) {
+      this.backlightValue = this.backlightTarget;
+    }
 
-    this.lcdMat.uniforms.uBacklight.value = this.backlightValue;
-
-    // Sync keypad backlight glow with LCD backlight LED
-    this.ledBedMat.emissiveIntensity = 0.05 + this.backlightValue * 0.78;
+    const emissiveChanged = Math.abs(this.backlightValue - this._lastEmissiveBacklight) > 0.0004;
+    if (emissiveChanged) {
+      this._lastEmissiveBacklight = this.backlightValue;
+      this.lcdMat.uniforms.uBacklight.value = this.backlightValue;
+      this.ledBedMat.emissiveIntensity = 0.05 + this.backlightValue * 0.78;
+      this.numericSideMat.emissiveIntensity = 0.02 + this.backlightValue * 0.28;
+    }
 
     // Animate 3D physical key travel & LED translucency
     const keyDecay = Math.exp(-dtSec * 18);
@@ -923,12 +946,47 @@ export class Phone3310 {
       if (entry.press > 0.001) {
         entry.press *= keyDecay;
         if (entry.press < 0.004) entry.press = 0;
+        entry.mesh.position.z = entry.restZ - entry.press * 0.095;
       }
-      entry.mesh.position.z = entry.restZ - entry.press * 0.095;
-      if (entry.emissiveGlow) {
+      if (emissiveChanged && entry.emissiveGlow) {
         entry.topMat.emissiveIntensity = 0.02 + this.backlightValue * 0.14;
-        entry.sideMat.emissiveIntensity = 0.02 + this.backlightValue * 0.28;
       }
     }
+  }
+
+  dispose() {
+    const geometries = new Set();
+    const materials = new Set();
+    const textures = new Set();
+
+    if (this.lcdTexture) textures.add(this.lcdTexture);
+    if (this.hitColliderMat) materials.add(this.hitColliderMat);
+    if (this.numericSideMat) materials.add(this.numericSideMat);
+    if (this.navSideMat) materials.add(this.navSideMat);
+
+    this.root.traverse((obj) => {
+      if (obj.geometry) geometries.add(obj.geometry);
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          materials.add(mat);
+          if (mat.map) textures.add(mat.map);
+          if (mat.alphaMap) textures.add(mat.alphaMap);
+          if (mat.emissiveMap) textures.add(mat.emissiveMap);
+          if (mat.roughnessMap) textures.add(mat.roughnessMap);
+          if (mat.metalnessMap) textures.add(mat.metalnessMap);
+        }
+      }
+    });
+
+    for (const tex of textures) tex.dispose();
+    for (const mat of materials) mat.dispose();
+    for (const geo of geometries) geo.dispose();
+
+    this.root.clear();
+    this.keys.clear();
+    this.interactiveMeshes.length = 0;
+    this.hitMeshes.length = 0;
   }
 }

@@ -6,13 +6,20 @@ export function cellKey(x, y) {
 }
 
 function addLine(set, x0, y0, x1, y1) {
+  const adx = Math.abs(x1 - x0);
+  const ady = Math.abs(y1 - y0);
+  if (adx !== 0 && ady !== 0 && adx !== ady) {
+    throw new RangeError(`addLine requires horizontal, vertical, or 45-degree segments (${x0},${y0})->(${x1},${y1})`);
+  }
   const dx = Math.sign(x1 - x0);
   const dy = Math.sign(y1 - y0);
+  const steps = Math.max(adx, ady);
   let x = x0;
   let y = y0;
-  while (true) {
-    set.add(cellKey(x, y));
-    if (x === x1 && y === y1) break;
+  for (let i = 0; i <= steps; i++) {
+    if (x >= 0 && x < GRID_COLS && y >= 0 && y < GRID_ROWS) {
+      set.add(cellKey(x, y));
+    }
     x += dx;
     y += dy;
   }
@@ -116,6 +123,7 @@ export const MAZES = [
 ];
 
 export function getMazeByIndex(index) {
-  const wrapped = ((index % MAZES.length) + MAZES.length) % MAZES.length;
+  const safe = Number.isFinite(index) ? Math.trunc(index) : 0;
+  const wrapped = ((safe % MAZES.length) + MAZES.length) % MAZES.length;
   return MAZES[wrapped];
 }

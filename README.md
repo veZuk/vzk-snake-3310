@@ -2,7 +2,7 @@
 
 [Русская версия](README.ru.md)
 
-An interactive 3D clone of classic retro keypad **Snake II** built from scratch with **Three.js 0.187.0** and **Vite 8** under parody **SHMOKIA 3310** branding.
+An interactive 3D clone of classic retro keypad **Snake II** built from scratch with **Three.js** and **Vite** under parody **SHMOKIA 3310** branding.
 
 **Live demo (GitHub Pages):** https://vezuk.github.io/vzk-snake-3310/
 
@@ -16,18 +16,18 @@ An interactive 3D clone of classic retro keypad **Snake II** built from scratch 
   - True 1-bit **84×48** pixel framebuffer with sub-pixel dot-matrix grid, subtle liquid-crystal drop-shadow onto the reflective backing, response inertia (ghosting), and switchable green LED backlighting (`LED`).
   - Pixel-accurate menus (`New game` / `Continue`, `Level 1..9`, `Mazes` with live miniature previews, `Top score`, `Sound`) with custom 5px Latin and Cyrillic bitmap fonts.
 - **Classic Snake II mechanics** (`src/game/snake-engine.js`, `src/game/mazes.js`):
-  - 6 mazes (`No maze`, `Box`, `Tunnel`, `Mill`, `Rails`, `Apartment`) and 9 speed levels (constant speed per level, defaulting to beginner-friendly Level 3 and persisted in `localStorage`).
+  - 6 mazes (`No maze`, `Box`, `Tunnel`, `Mill`, `Rails`, `Apartment`) and 9 speed levels (constant speed per level, defaulting to beginner-friendly Level 3).
   - 2-step turn buffer, 1-tick collision grace window at walls/body (including 2-step U-turn rescue), open-mouth bite animation, travelling belly bulge for swallowed food, and timed bonus critters every 5 apples.
-  - High scores and language preference persisted in `localStorage` (with automatic in-memory fallback when storage is restricted).
+  - High scores, speed level, maze selection, sound preference, language, and on-screen pad toggle persisted in `localStorage` (with automatic in-memory fallback when storage is restricted).
 - **Procedural Web Audio piezo buzzer** (`src/audio/piezo-synth.js`): retro ceramic-buzzer sound synthesis with zero external audio assets.
 
 ## Controls
 
-| Action | Keyboard | 3D Handset |
+| Action | Keyboard | 3D Handset / HUD |
 |---|---|---|
 | Steer / navigate | `↑ ↓ ← →`, `W A S D`, `2 4 6 8` | Keys `2`, `4`, `6`, `8`, `▲`, `▼` |
 | Start / select / pause | `Enter`, `Space`, `5` | Navi key / `5` |
-| Back / pause | `Esc`, `P`, `C` | Key `C` |
+| Back / pause | `Esc`, `P`, `Backspace`, `C` | Key `C` |
 | Switch camera | `V` | `Play` / `Screen` / `3D` buttons |
 | On-screen touch pad | `G` | `Pad` button |
 | LCD backlight | `L` | `LED` button / key `*` |
@@ -37,14 +37,14 @@ On phones and tablets, the responsive on-screen D-pad (with thumb-glide turning)
 
 ## Local development & checks
 
-Requires Node.js 20+.
+Requires Node.js 20.19+ or 22.12+.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Run simulation, maze, and 84×48 LCD checks, or build the production bundle (`dist/`):
+Run simulation, maze, 84×48 LCD, and audio/i18n checks, or build the production bundle (`dist/`):
 
 ```bash
 npm run check
